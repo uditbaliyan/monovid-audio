@@ -1,0 +1,59 @@
+# monovid-audio
+
+Mix narration with a looping ambient bed, voice-triggered ducking, stingers and two-pass loudness normalization. Needs only `ffmpeg`/`ffprobe` (>= 4.4) and `PyYAML`. Fully offline, zero cost, usable by any video tool (monovid+ hook in `integration/`).
+
+## Quickstart
+```bash
+pip install .                 # needs ffmpeg on PATH
+mvaudio doctor
+mvaudio demo-assets           # synthesizes CC0 beds + stingers into ~/.monovid/audio
+mvaudio mix voice.wav --words words.json --recipe horror_rain --out mixed.wav [--tail 2] [--dry-run] [--json]
+```
+Python:
+```python
+from monovid_audio import mix, Cue
+r = mix("voice.wav", words="words.json", recipe="horror_rain", out="mixed.wav")
+print(r.integrated_lufs, r.true_peak_db, r.bed_reduction_db, r.warnings)
+```
+Outputs `mixed.wav` (48 kHz stereo, 24-bit) and `mixed.attribution.txt`.
+
+## Recipes
+Search order: explicit path, `./recipes/`, `~/.monovid/audio/recipes/`, built-ins (`horror_rain` -16 LUFS, `horror_rain_shorts` -14, `calm_room`, `none` = loudness only). `extends:` another recipe. Unknown keys raise `RecipeError` with a did-you-mean.
+```yaml
+name: horror_rain
+bed: beds/rain_loop.wav            # library-relative or absolute (null = no bed)
+beds: {wind: beds/wind.wav}        # optional names for <<bed wind>>
+bed_gain_db: -14
+duck: {threshold: 0.02, ratio: 10, attack_ms: 20, release_ms: 500}   # null disables
+loop_crossfade_s: 2.0              # seamless loop when the bed is shorter than the voice (unless loopable: true)
+fade_in_s: 1.5
+fade_out_s: 3.0
+tail_s: 0.0                        # extra bed after the voice
+stingers: {door_creak: stingers/door_creak.wav, hit: stingers/low_hit.wav}
+stinger_gain_db: -6
+loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}
+```
+
+## Cues
+From `words.json["meta"]["cues"]` (index = next spoken word; `index == len(words)` = end of voice) or `cues=[Cue(kind, args, time=None, word_index=None)]`. Only `sfx` and `bed` are used; other kinds are ignored.
+- `<<sfx name>>` fires at that word's start; `<<sfx name @0.5>>` adds an offset (negative allowed, placement clamped to `[0, voice_duration]`). Stingers are never ducked.
+- `<<bed name>>` switches the bed with a 1.5 s crossfade centred on the word start.
+
+## License policy
+The library refuses any asset without a license, a `--source` URL, or with anything other than `cc0` / `commercial-ok`. `mvaudio add file.wav --kind bed --license cc0 --source URL [--author X] [--loopable]` copies, measures LUFS, hashes (idempotent on sha256) and indexes it. Mixing with a file that is not indexed raises `LicenseError` (`--allow-unlicensed` to override). No third-party audio is bundled; `demo-assets` synthesizes its own. You are responsible for the provenance of what you add.
+
+## Commands
+`mix`, `add`, `list [--kind]`, `recipes`, `demo-assets`, `doctor` (PASS/WARN/FAIL, exit 1 on FAIL). Optional extras: `[numpy]`, `[arrange]`, `[dev]`.
+
+## Troubleshooting
+- `FFmpegError ... lacks required filters`: install a full ffmpeg build >= 4.4.
+- `MissingAssetError`: it lists the recipe field and every path searched; run `mvaudio demo-assets` or `mvaudio add`.
+- "bed is only ducked by X dB": `duck.threshold` is an absolute level; lower it or raise `ratio` for quiet voices.
+- Loudness warnings: very peaky or very short material may not reach the target under the true-peak ceiling.
+- Debug: `mvaudio -v mix ...`, `--dry-run` prints the exact graph, `--work-dir` keeps the premix and loop units.
+
+## Known risks
+- `audio-arrange` is young (v0.1.0, one maintainer, Beta); kept optional, and the adapter is a stub.
+- Not yet validated with a real field-recorded rain bed or real speech; tests use synthesized audio (including a deliberately mismatched loop and click stingers through `adelay`+`amix`).
+- Platform loudness targets change; they live in the recipe (-16 default, -14 Shorts).
+- `-filter_complex_script` is deprecated in ffmpeg 7+.

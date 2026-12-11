@@ -1,0 +1,58 @@
+diff --git a/src/monovid_plus/cli.py b/src/monovid_plus/cli.py
+index ad00f9c..8378f33 100644
+--- a/src/monovid_plus/cli.py
++++ b/src/monovid_plus/cli.py
+@@ -114,6 +114,32 @@ def _run_visuals(plan_path, script_path, out_dir, a):
+     return rep
+ 
+ 
++def _mix_audio(style_name, voice, words_json, stem):
++    """Optional monovid-audio hook: returns the mixed narration path, or `voice` unchanged.
++
++    Only active when the style has an `audio: {recipe: ...}` block. Without that block nothing changes.
++    """
++    from .style import load_style
++    try:
++        block = load_style(style_name).get("audio")
++    except FileNotFoundError:
++        return voice
++    if not block:
++        return voice
++    try:
++        import monovid_audio
++    except ImportError:
++        _log("warning: style has an `audio:` block but monovid-audio is not installed "
++             "(pip install monovid-audio); using the dry narration")
++        return voice
++    out = str(stem) + "_mixed.wav"
++    rep = monovid_audio.mix(voice, words=words_json, recipe=block.get("recipe", "horror_rain"), out=out)
++    for w in rep.warnings:
++        _log("audio warning:", w)
++    _log(f"audio mixed: {rep.integrated_lufs:.1f} LUFS, {rep.true_peak_db:.1f} dBTP -> {out}")
++    return str(Path(out).resolve())
++
++
+ def _plan_args(p):
+     p.add_argument("--style", default="podcast_green", help="built-in name or path to a .yaml (see `mvp styles`)")
+     p.add_argument("--translations", help="JSON: list in sentence order, or dict by sentence index/text")
+@@ -346,6 +372,8 @@ def _run(a) -> int:
+             wf, tp, _ = tighten(wf, a.audio, tight_audio, cache_dir=a.cache_dir, log=_log, **_tight_kw(a))
+             wf.save(str(stem) + "_words_tight.json")
+             audio_for_video = str(Path(tight_audio).resolve())
++        words_json = str(stem) + ("_words_tight.json" if a.tighten else "_words.json")
++        audio_for_video = _mix_audio(a.style, audio_for_video, words_json, stem)
+         plan = make_plan(wf, a.style, translations=a.translations, wordlist=a.wordlist, size=a.size, fps=a.fps,
+                          audio=audio_for_video)
+         plan.save(str(stem) + "_plan.json")
+@@ -395,8 +423,10 @@ def _run_shorts(a) -> int:
+             raise ValueError("script is empty")
+         slug = a.slug or Path(a.script).stem
+         wf = _do_align(a, ps, a.voice, str(Path(a.out_dir) / slug) + "_words.json")
++        mixed = _mix_audio(a.style or "shorts_pop", str(Path(a.voice).resolve()),
++                           str(Path(a.out_dir) / slug) + "_words.json", Path(a.out_dir) / slug)
+         plan = make_plan(wf, a.style or "shorts_pop", translations=a.translations, wordlist=a.wordlist,
+-                         audio=str(Path(a.voice).resolve()))
++                         audio=mixed)
+     mode = "C" if a.series else ("B" if (a.source or a.count) else "A")
+     try:
+         lo, hi = (float(x) for x in a.target.split("-"))

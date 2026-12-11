@@ -1,0 +1,5 @@
+name: none
+bed: null
+duck: null
+stingers: {}
+loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}

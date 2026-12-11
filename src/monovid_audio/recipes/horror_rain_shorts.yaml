@@ -1,0 +1,3 @@
+name: horror_rain_shorts
+extends: horror_rain
+loudness: {target_lufs: -14}

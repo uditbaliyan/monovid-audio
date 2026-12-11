@@ -1,0 +1,24 @@
+# Decisions (where the spec was silent or ambiguous)
+
+- **Pipeline**: premix (float32, no loudness) -> pass-1 measure -> final render. The premix doubles as the "voice protection" and bed-reduction reference and is exposed as `MixReport.premix` when `work_dir` is given.
+- **Loop unit**: non-loopable beds shorter than needed are rendered once into `work_dir` as `main = bed[c:]` crossfaded with `head = bed[:c]`, so the unit's end flows into its own start. Loop crossfade uses `qsin` (equal power: no level dip on noise/rain); `<<bed>>` joins use `tri` as specified. Built from two inputs of the same file because `asplit` into `acrossfade` deadlocks in ffmpeg and silently yields an empty file; an empty unit is detected and raises (otherwise `-stream_loop -1` spins forever).
+- **Bed switch timing**: the 1.5 s crossfade is *centred* on the cue time. Cues closer than 1.5 s to the previous switch (or <0.75 s from the start) are moved later with a warning; cues with no room before the end are dropped with a warning. Consecutive cues for the same bed are no-ops.
+- **First bed**: if the recipe has `bed`, it plays from t=0 and every `<<bed>>` cue is a switch. Without a recipe bed, the first `bed` cue's bed starts at t=0.
+- **Extra recipe key `beds: {name: path}`** (names for `<<bed name>>`). Not in the spec; without it names resolve against the index (`kind: bed`, file stem). Same index fallback for stinger names.
+- **Cue source**: explicit `cues=` replaces `words.json["meta"]["cues"]` (they are not merged, to avoid double-firing).
+- **End-of-voice cue** (`index == len(words)`) resolves to the voice duration; a stinger there is placed at the end and warned about.
+- **Licensing at mix time**: `strict_license=True` by default: an asset not found in the index (by library-relative path or sha256) raises `LicenseError`. `--allow-unlicensed` downgrades to a warning and `license: unknown` in the attribution.
+- **Loudness**: after pass 2 the result is measured; if off by >0.5 LU or true peak is >0.2 dB over the ceiling, up to 3 corrective gain+`alimiter` renders run (`alimiter` with `level=disabled`, otherwise it re-normalizes). `loudnorm` upsamples to 192 kHz, so `aresample=48000` follows it. Silent mixes skip normalization.
+- **Ducking is absolute**: `threshold` is linear amplitude on the voice, as in the tested graph. A very quiet voice may duck less; the report measures real attenuation and warns below 8 dB. The sidechain copy is `apad`ed to the bed length (otherwise the compressor ends with the voice and cuts the tail).
+- **`amix`**: `duration=longest:dropout_transition=0:normalize=0` so tails and late stingers are never cut or re-scaled.
+- **Bed reduction measurement**: bed pre/post duck are rendered as 16 kHz mono stems, compared inside shrunken voiced windows (word timings, or an energy detector when no words are given; capped at ~120 s).
+- **Voice delta** is reported only when there is no bed and no stinger, and compares first-channel RMS (ffmpeg's stereo->mono downmix adds +3 dB).
+- **Mono voice**: `pan=stereo|c0=c0|c1=c0` (true duplication, same per-channel level).
+- **`duck: null`** disables ducking (needed by tests and for bed-only recipes). Extra safety bounds on numeric recipe fields.
+- **Attribution file**: `<out stem>.attribution.txt` (not a fixed `attribution.txt`) so several mixes can share a folder.
+- **Demo assets**: all four are `loopable: false` on purpose, so the crossfade-loop path is the default one exercised.
+- **0 s voice**: writes a valid empty file with a warning, report loudness `-70`.
+- **Output format**: `.wav` 24-bit PCM, `.flac` 24-bit-in-32; other extensions use ffmpeg defaults. Temp file `.<stem>.<pid>.part.<ext>` then `os.replace`.
+- **audio-arrange backend**: switch exists (`backend="arrange"`), but the adapter only checks the import and raises `BackendError`. I could not verify its API, so I did not guess at one.
+- **numpy** is optional and only speeds up RMS in `analysis.py` (lazy import). Core mixing never imports it.
+- **`-filter_complex_script`** is used when the graph exceeds 6000 chars. It is deprecated (not removed) in ffmpeg 7; revisit when 8 ships.
