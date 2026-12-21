@@ -1,0 +1,31 @@
+name: nightmare
+bed: beds/bed_dread_quiet.wav
+bed_gain_db: -14
+bed_crossfade_s: 4
+layers:
+  - {file: beds/beds_heartbeat.wav, gain_db: -4, start_s: 33, fade_s: 6}
+  - {file: beds/beds_rain_roof.wav, gain_db: -5, start_s: 58, fade_s: 9}
+duck: {threshold: 0.02, ratio: 8, attack_ms: 30, release_ms: 900}
+fade_in_s: 3.0
+fade_out_s: 5.0
+tail_s: 5.0
+voice: horror
+room_tone: auto
+room_tone_gain_db: -34
+stingers: {drop: stingers/st_sub_drop.wav, riser: stingers/st_riser.wav, scrape: stingers/st_metal_scrape.wav, creak: stingers/st_creak.wav, whisper: stingers/st_whisper.wav, steps: stingers/st_footsteps.wav, bell: stingers/st_bell.wav, hit: stingers/st_jump_hit.wav}
+stinger_gain_db: -8
+stinger_fade_in_s: 0.5
+stinger_fade_out_s: 1.8
+stinger_lead_s: 0.4
+stinger_overrides:
+  hit: {fade_in_s: 0.1, fade_out_s: 2.5, lead_s: 0.15}
+  drop: {fade_in_s: 0.15, fade_out_s: 3.0, lead_s: 0.25}
+  riser: {fade_in_s: 0.6, fade_out_s: 0.15, lead_s: 0}
+  whisper: {fade_in_s: 1.0, fade_out_s: 1.5, lead_s: 0.8}
+  bell: {fade_in_s: 0.08, fade_out_s: 3.0, lead_s: 0.1}
+  scrape: {fade_in_s: 0.7, fade_out_s: 1.2, lead_s: 0.6}
+scare: {riser: riser, gap_s: 0.8, dip_db: -30, dip_in_s: 0.5, dip_out_s: 1.2, layers: [drop]}
+scatter:
+  - {sfx: creak, every_s: [14, 30], gain_db: [-14, -8], pan: [-0.7, 0.7], seed: 11}
+  - {sfx: steps, every_s: [26, 45], gain_db: [-16, -10], pan: [-0.5, 0.5], seed: 12}
+loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}

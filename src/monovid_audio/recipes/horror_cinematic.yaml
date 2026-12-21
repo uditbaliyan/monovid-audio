@@ -1,0 +1,15 @@
+name: horror_cinematic
+extends: horror_rain
+# processed narration, never-silent room tone, effects that ease in/out, riser -> silence -> hit scares
+voice: horror
+room_tone: auto
+room_tone_gain_db: -34
+bed_crossfade_s: 3.0
+stingers: {door_creak: stingers/door_creak.wav, hit: stingers/low_hit.wav}
+stinger_fade_in_s: 0.35
+stinger_fade_out_s: 1.2
+stinger_lead_s: 0.3
+stinger_overrides: {hit: {fade_in_s: 0.08, lead_s: 0.1}}
+scare: {riser: null, gap_s: 0.8, dip_db: -30, dip_in_s: 0.4, dip_out_s: 1.0}
+scatter:
+  - {sfx: door_creak, every_s: [14, 32], gain_db: [-20, -13], pan: [-0.7, 0.7], seed: 1}

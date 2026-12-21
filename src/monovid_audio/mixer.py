@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import random
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -15,11 +16,10 @@ from . import analysis, ff
 from .cues import Cue, ResolvedCue, cues_from_words, load_words, resolve_cues
 from .errors import LicenseError, MissingAssetError, MonovidAudioError
 from .library import Asset, Library, check_license
-from .recipe import Recipe, load_recipe
+from .recipe import Recipe, Voice, load_recipe
 
 log = logging.getLogger(__name__)
 SR = 48000
-BED_XFADE_S = 1.5            # <<bed>> switch crossfade
 SCRIPT_THRESHOLD = 6000      # graph chars before switching to -filter_complex_script
 STEREO = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
@@ -71,6 +71,10 @@ class _Sting:
     path: Path
     asset: Asset | None
     dur: float
+    fade_in: float = 0.0
+    fade_out: float = 0.0
+    gain_db: float = 0.0
+    pan: float = 0.0
 
 
 # --------------------------------------------------------------------------- planning
@@ -99,7 +103,7 @@ def _plan_beds(rec: Recipe, cues: list[ResolvedCue], total: float, warnings: lis
             raw.append((c.name, ref, 0.0))
         elif raw[-1][0] != c.name:
             raw.append((c.name, ref, max(c.requested_s, 0.0)))
-    x = BED_XFADE_S
+    x = rec.bed_crossfade_s
     out: list[tuple[str, str, float]] = raw[:1]
     for name, ref, t in raw[1:]:
         t2 = max(t, out[-1][2] + x if len(out) > 1 else x / 2)
@@ -138,8 +142,7 @@ def _unit(src: Path, asset: Asset | None, need: float, rec: Recipe, wd: Path,
     return unit, (None if unit.is_file() else cmd)
 
 
-def _layout(segs: list[_Seg], total: float) -> None:
-    x = BED_XFADE_S
+def _layout(segs: list[_Seg], total: float, x: float) -> None:
     n = len(segs)
     for k, s in enumerate(segs):
         lo = s.start - (x / 2 if k > 0 else 0.0)
@@ -153,11 +156,48 @@ def _voice_conv(channels: int) -> str:
     return STEREO
 
 
+def _voice_chain(v: Voice, ir_idx: int | None) -> tuple[list[str], str]:
+    """Filtergraph lines turning [vc0] into [vc]; returns (lines, label of the final voice)."""
+    f = [f"highpass=f={v.highpass_hz:g}",
+         f"equalizer=f=140:t=q:w=1:g={v.warmth_db:g}",
+         f"equalizer=f=320:t=q:w=1.2:g={v.mud_cut_db:g}",
+         f"equalizer=f=3000:t=q:w=1:g={v.presence_db:g}"]
+    if v.deess > 0:
+        f.append(f"deesser=i={v.deess:g}:m=0.5:f=0.5")
+    if v.compress_ratio > 1:
+        f.append(f"acompressor=threshold=-22dB:ratio={v.compress_ratio:g}:attack=8:release=160:makeup=4")
+    if ir_idx is None:
+        return [f"[vc0]{','.join(f)},alimiter=limit=0.89:level=disabled[vc]"], "[vc]"
+    return [f"[vc0]{','.join(f)},asplit=2[vd][vw]",
+            # afir's `dry` is the INPUT gain (0 would silence the wet path). gtype=ac leaves the wet ~12 dB below the
+            # dry for speech, so +12 makes reverb_db read as "wet level relative to dry".
+            f"[vw][{ir_idx}:a]afir=dry=1:wet=1:gtype=ac,volume={v.reverb_db + 12:g}dB[vwet]",
+            "[vd][vwet]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.89:level=disabled[vc]"], "[vc]"
+
+
+def _ir_cmd(v: Voice, dest: Path) -> list[str]:
+    """Synthesize a dark stereo reverb impulse response with ffmpeg only (decorrelated, low-passed, decaying noise)."""
+    d = f"{v.reverb_s:.3f}"
+    side = lambda seed: (f"anoisesrc=d={d}:c=white:r={SR}:seed={seed},lowpass=f=2200,"        # noqa: E731
+                         f"afade=t=in:st=0:d=0.02,afade=t=out:st=0:d={d}:curve=exp")
+    return [*ff.base_cmd(), "-f", "lavfi", "-i", side(11), "-f", "lavfi", "-i", side(12), "-filter_complex",
+            "[0:a][1:a]amerge=inputs=2,volume=4dB[o]", "-map", "[o]", "-c:a", "pcm_f32le", str(dest)]
+
+
 def _graph(rec: Recipe, channels: int, segs: list[_Seg], stings: list[_Sting], total: float,
-           analysis_mode: bool = False) -> str:
+           analysis_mode: bool = False, ir: bool = False, room: bool = False,
+           dips: list[tuple[float, float]] | None = None, n_layers: int = 0) -> str:
     L: list[str] = []
     has_bed = bool(segs)
-    L.append(f"[0:a]{_voice_conv(channels)},asplit=2[v][sc]" if has_bed else f"[0:a]{_voice_conv(channels)}[v]")
+    vsrc = "[v]"
+    if rec.voice:
+        L.append(f"[0:a]{_voice_conv(channels)}[vc0]")
+        lines, vsrc = _voice_chain(rec.voice, (1 + len(segs) + len(stings)) if ir else None)
+        L.extend(lines)
+        L.append(f"{vsrc}anull[v0]")
+    else:
+        L.append(f"[0:a]{_voice_conv(channels)}[v0]")
+    L.append("[v0]asplit=2[v][sc]" if has_bed else "[v0]anull[v]")
     labels = ["[v]"]
     if has_bed:
         for k, s in enumerate(segs):
@@ -165,9 +205,32 @@ def _graph(rec: Recipe, channels: int, segs: list[_Seg], stings: list[_Sting], t
         cur = "[s0]"
         for k in range(1, len(segs)):
             nxt = f"[j{k}]"
-            L.append(f"{cur}[s{k}]acrossfade=d={BED_XFADE_S}:c1=tri:c2=tri{nxt}")
+            L.append(f"{cur}[s{k}]acrossfade=d={rec.bed_crossfade_s}:c1=tri:c2=tri{nxt}")
             cur = nxt
+        if n_layers and not analysis_mode:
+            lbase = 1 + len(segs) + len(stings) + (1 if ir else 0) + (1 if room else 0)
+            names = []
+            for k, ly in enumerate(rec.layers[:n_layers]):
+                fx = [f"atrim=duration={total:.6f}", "asetpts=PTS-STARTPTS", f"volume={ly.gain_db:g}dB"]
+                if ly.fade_s > 0:
+                    fx.append(f"afade=t=in:st=0:d={ly.fade_s:g}:curve=qsin")
+                    end = min(ly.end_s if ly.end_s is not None else total, total)
+                    fx.append(f"afade=t=out:st={max(end - ly.start_s - ly.fade_s, 0):.4f}:d={ly.fade_s:g}:curve=qsin")
+                if ly.end_s is not None:
+                    fx.append(f"atrim=duration={max(ly.end_s - ly.start_s, 0.01):.4f}")
+                if ly.start_s > 0:
+                    ms = round(ly.start_s * 1000)
+                    fx.append(f"adelay={ms}|{ms}")
+                L.append(f"[{lbase + k}:a]{','.join(fx)}[ly{k}]")
+                names.append(f"[ly{k}]")
+            L.append(f"{cur}{''.join(names)}amix=inputs={1 + len(names)}:duration=first:dropout_transition=0:normalize=0[bgm]")
+            cur = "[bgm]"
         chain = [f"volume={rec.bed_gain_db}dB"]
+        floor = 10 ** (rec.scare.dip_db / 20)
+        di, do = rec.scare.dip_in_s, rec.scare.dip_out_s
+        for a, b in dips or []:       # ease down into the gap, then bloom back after the hit (no snap)
+            chain.append(f"volume='1-{1 - floor:.5f}*if(lt(t,{b:.4f}),clip((t-{a:.4f})/{di:g},0,1),clip(1-(t-{b:.4f})/{do:g},0,1))'"
+                         ":eval=frame")
         if rec.fade_in_s > 0:
             chain.append(f"afade=t=in:st=0:d={rec.fade_in_s}")
         if rec.fade_out_s > 0:
@@ -193,22 +256,51 @@ def _graph(rec: Recipe, channels: int, segs: list[_Seg], stings: list[_Sting], t
     base = 1 + len(segs)
     for n, s in enumerate(stings):
         ms = round(s.placed * 1000)
-        L.append(f"[{base + n}:a]{STEREO},volume={rec.stinger_gain_db}dB,adelay={ms}|{ms}[st{n}]")
+        fx = [STEREO, f"volume={rec.stinger_gain_db + s.gain_db:g}dB"]
+        if s.fade_in > 0:
+            fx.append(f"afade=t=in:st=0:d={s.fade_in:.4f}:curve=qsin")
+        if s.fade_out > 0:
+            fx.append(f"afade=t=out:st={max(s.dur - s.fade_out, 0):.4f}:d={min(s.fade_out, s.dur):.4f}:curve=qsin")
+        if s.pan:
+            ang = (s.pan + 1) * math.pi / 4          # equal-power pan law
+            fx.append(f"pan=stereo|c0={math.cos(ang):.4f}*c0|c1={math.sin(ang):.4f}*c1")
+        L.append(f"[{base + n}:a]{','.join(fx)},adelay={ms}|{ms}[st{n}]")
         labels.append(f"[st{n}]")
+    if room:
+        ridx = 1 + len(segs) + len(stings) + (1 if ir else 0)
+        fo = min(rec.fade_out_s, total)
+        L.append(f"[{ridx}:a]atrim=duration={total:.6f},asetpts=PTS-STARTPTS,volume={rec.room_tone_gain_db}dB,"
+                 f"afade=t=in:st=0:d=0.5,afade=t=out:st={max(total - fo, 0):.6f}:d={fo:.6f}[rt]")
+        labels.append("[rt]")
     if len(labels) > 1:
         L.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:dropout_transition=0:normalize=0[m0]")
     else:
         L.append("[v]anull[m0]")
-    L.append(f"[m0]apad=whole_dur={total:.6f}[m]" if (has_bed or rec.tail_s > 0) else "[m0]anull[m]")
+    L.append(f"[m0]apad=whole_dur={total:.6f}[m]" if (has_bed or rec.tail_s > 0 or room) else "[m0]anull[m]")
     return ";".join(L)
 
 
-def _inputs(voice: Path, segs: list[_Seg], stings: list[_Sting]) -> list[str]:
+def _room_cmd(dest: Path) -> list[str]:
+    """Synthesize a 24 s room tone with ffmpeg only: sub-bass brown noise + a faint mid 'air' band, slowly breathing."""
+    g = (f"anoisesrc=d=24:c=brown:r={SR}:seed=5:a=0.9,lowpass=f=320[lo];"
+         f"anoisesrc=d=24:c=pink:r={SR}:seed=6:a=0.5,bandpass=f=900:width_type=h:w=1200,tremolo=f=0.11:d=0.5,volume=-14dB[hi];"
+         "[lo][hi]amix=inputs=2:normalize=0,aformat=channel_layouts=stereo[o]")
+    return [*ff.base_cmd(), "-filter_complex", g, "-map", "[o]", "-c:a", "pcm_f32le", str(dest)]
+
+
+def _inputs(voice: Path, segs: list[_Seg], stings: list[_Sting], ir: Path | None = None,
+            room: Path | None = None, layers: list[Path] | None = None) -> list[str]:
     a = ["-i", str(voice)]
     for s in segs:
         a += ["-stream_loop", "-1", "-i", str(s.unit)]
     for s in stings:
         a += ["-i", str(s.path)]
+    if ir is not None:
+        a += ["-i", str(ir)]
+    if room is not None:
+        a += ["-stream_loop", "-1", "-i", str(room)]
+    for lp in layers or []:
+        a += ["-stream_loop", "-1", "-i", str(lp)]
     return a
 
 
@@ -219,6 +311,25 @@ def _filter_args(graph: str, wd: Path, name: str) -> list[str]:
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(graph, encoding="utf-8")
     return ["-filter_complex_script", str(script)]
+
+
+def _scatter_events(rule: Any, k: int, speech: list[tuple[float, float]], total: float) -> list[tuple[float, str, float, float]]:
+    """Seeded, reproducible random placements: (time, stinger name, extra gain dB, pan). Never inside speech."""
+    rng = random.Random(f"{rule.seed}:{k}")
+    end = total if rule.end_s is None else min(rule.end_s, total)
+    margin = 0.4
+    out: list[tuple[float, str, float, float]] = []
+    t = rule.start_s
+    while len(out) < rule.max_count:
+        t += rng.uniform(*rule.every_s)
+        if rule.avoid_speech:
+            for a, b in speech:                           # push past any speech window we landed in (or too close to)
+                if a - margin <= t <= b + margin:
+                    t = b + margin + rng.uniform(0.0, 0.8)
+        if t >= end - 1.0:
+            break
+        out.append((round(t, 3), rng.choice(rule.sfx), rng.uniform(*rule.gain_db), rng.uniform(*rule.pan)))
+    return out
 
 
 # --------------------------------------------------------------------------- loudness
@@ -270,14 +381,14 @@ def _normalize(premix: Path, dest: Path, out: Path, rec: Recipe, warnings: list[
 
 # --------------------------------------------------------------------------- analysis
 def _bed_reduction(rec: Recipe, channels: int, voice: Path, segs: list[_Seg], total: float, wd: Path,
-                   words: dict[str, Any] | None, warnings: list[str]) -> float | None:
+                   words: dict[str, Any] | None, warnings: list[str], ir: Path | None = None) -> float | None:
     if not segs or not rec.duck:
         return None
-    graph = _graph(rec, channels, segs, [], total, analysis_mode=True)
+    graph = _graph(rec, channels, segs, [], total, analysis_mode=True, ir=ir is not None)
     raw, duck = wd / "bed_raw.wav", wd / "bed_duck.wav"
     tail = "aformat=channel_layouts=mono,aresample=16000"
     graph += f";[braw]{tail}[o1];[bd]{tail}[o2]"
-    ff.run([*ff.base_cmd(), *_inputs(voice, segs, []), *_filter_args(graph, wd, "graph_analysis.ffscript"),
+    ff.run([*ff.base_cmd(), *_inputs(voice, segs, [], ir), *_filter_args(graph, wd, "graph_analysis.ffscript"),
             "-map", "[o1]", "-c:a", "pcm_f32le", str(raw), "-map", "[o2]", "-c:a", "pcm_f32le", str(duck)])
     wl = (words or {}).get("words") or []
     wins = analysis.voiced_windows(wl) if wl else analysis.detect_voiced(analysis.read_pcm(voice))
@@ -394,20 +505,63 @@ def _mix(voice: Path, words_in: Any, rec: Recipe, cues_in: Any, out: Path, lib: 
         segs.append(_Seg(name, start, path, asset))
         used.append(("bed", path, asset))
     if segs:
-        _layout(segs, total)
+        _layout(segs, total, rec.bed_crossfade_s)
 
-    # stingers
+    # stingers (plain sfx cues, plus the riser / hit / layers each scare cue expands into)
     stings: list[_Sting] = []
-    for c in (r for r in resolved if r.kind == "sfx"):
-        ref = rec.stingers.get(c.name, c.name)
-        path = lib.resolve(ref, f"stingers.{c.name}", "stinger")
+    dips: list[tuple[float, float]] = []
+
+    def add_sting(name: str, requested: float, placed: float, gain: float = 0.0, pan: float | None = None) -> float:
+        path = lib.resolve(rec.stingers.get(name, name), f"stingers.{name}", "stinger")
         asset = _lookup(lib, path, strict, warnings, "stinger")
-        placed = min(max(c.requested_s, 0.0), vdur)
         sd = ff.probe(path).duration
         if placed + sd > total + 1e-3:
-            warnings.append(f"stinger {c.name!r} at {placed:.2f}s runs past the end ({placed + sd:.2f}s > {total:.2f}s); kept")
-        stings.append(_Sting(c.name, c.requested_s, placed, path, asset, sd))
+            warnings.append(f"stinger {name!r} at {placed:.2f}s runs past the end ({placed + sd:.2f}s > {total:.2f}s); kept")
+        o = rec.sting_opts(name)
+        placed = max(placed - o["lead_s"], 0.0)            # start early so the sound's body lands on the cue
+        stings.append(_Sting(name, requested, placed, path, asset, sd, o["fade_in_s"], o["fade_out_s"], o["gain_db"] + gain,
+                             o["pan"] if pan is None else pan))
         used.append(("stinger", path, asset))
+        return sd
+
+    for c in (r for r in resolved if r.kind in ("sfx", "scare")):
+        placed = min(max(c.requested_s, 0.0), vdur)
+        if c.kind == "sfx":
+            add_sting(c.name, c.requested_s, placed)
+            continue
+        sc = rec.scare
+        gap_start = max(placed - sc.gap_s, 0.0)
+        if sc.riser:
+            rs = placed - sc.gap_s - ff.probe(lib.resolve(rec.stingers.get(sc.riser, sc.riser),
+                                                          f"stingers.{sc.riser}", "stinger")).duration
+            if rs < 0:
+                warnings.append(f"scare at {placed:.2f}s: riser is longer than the lead-in; starting it at 0.00s (it will end late)")
+            add_sting(sc.riser, rs, max(rs, 0.0))
+        for name in (c.name, *sc.layers):
+            add_sting(name, c.requested_s, placed)
+        dips.append((gap_start, placed))
+
+    if rec.scatter:
+        wl = (words or {}).get("words") or []
+        speech = analysis.voiced_windows(wl) if wl else analysis.detect_voiced(analysis.read_pcm(voice))
+        speech = sorted([*speech, *((a - 0.5, b + 1.5) for a, b in dips)])     # keep scare gaps (and their bloom) clean
+        for k, rule in enumerate(rec.scatter):
+            for t, name, gain, pan in _scatter_events(rule, k, speech, total):
+                add_sting(name, t, t, gain, pan)
+
+    room_raw: Path | None = None
+    rt_asset: Asset | None = None
+    if rec.room_tone and rec.room_tone != "auto":
+        room_raw = lib.resolve(rec.room_tone, "room_tone", "bed")
+        rt_asset = _lookup(lib, room_raw, strict, warnings, "room tone")
+        used.append(("room_tone", room_raw, rt_asset))
+
+    layer_raw: list[tuple[Path, Asset | None]] = []
+    for ly in rec.layers:
+        lp = lib.resolve(ly.file, "layers", "bed")
+        la = _lookup(lib, lp, strict, warnings, "layer")
+        layer_raw.append((lp, la))
+        used.append(("layer", lp, la))
 
     attribution = _attribution(used)
     plan_info = dict(stingers=[{"name": s.name, "requested_s": round(s.requested, 4), "placed_s": round(s.placed, 4),
@@ -428,13 +582,41 @@ def _mix(voice: Path, words_in: Any, rec: Recipe, cues_in: Any, out: Path, lib: 
     prep: list[list[str]] = []
     for s in segs:
         nxt = [x.start for x in segs if x.start > s.start]
-        need = ((nxt[0] + BED_XFADE_S / 2) if nxt else total) - s.start + BED_XFADE_S
+        need = ((nxt[0] + rec.bed_crossfade_s / 2) if nxt else total) - s.start + rec.bed_crossfade_s
         s.unit, cmd = _unit(s.path, s.asset, need, rec, wd, warnings)
         if cmd:
             prep.append(cmd)
-    graph = _graph(rec, pr.channels, segs, stings, total)
+    room_unit: Path | None = None
+    if rec.room_tone:
+        if room_raw is None:                                  # "auto": synthesize the source first
+            room_raw = wd / "room_tone_auto.wav"
+            prep.append(_room_cmd(room_raw))
+            if dry_run:
+                room_unit = wd / "room_tone_unit.wav"
+            else:
+                ff.run(prep.pop())
+        if room_unit is None:
+            room_unit, room_unit_cmd = _unit(room_raw, rt_asset, total, rec, wd, warnings)
+            if room_unit_cmd:
+                prep.append(room_unit_cmd)
+    layer_units: list[Path] = []
+    if layer_raw and not segs:
+        warnings.append("`layers` are mixed into the bed, but this recipe has no bed; layers ignored")
+        layer_raw = []
+    for lp, la in layer_raw:
+        lu, lcmd = _unit(lp, la, total, rec, wd, warnings)
+        layer_units.append(lu)
+        if lcmd:
+            prep.append(lcmd)
+    ir: Path | None = None
+    if rec.voice and rec.voice.reverb_s > 0:
+        ir = wd / "voice_ir.wav"
+        prep.append(_ir_cmd(rec.voice, ir))
+    graph = _graph(rec, pr.channels, segs, stings, total, ir=ir is not None, room=room_unit is not None, dips=dips,
+                   n_layers=len(layer_units))
     premix = wd / "premix.wav"
-    cmd = [*ff.base_cmd(), *_inputs(voice, segs, stings), *_filter_args(graph, wd, "graph.ffscript"),
+    cmd = [*ff.base_cmd(), *_inputs(voice, segs, stings, ir, room_unit, layer_units),
+           *_filter_args(graph, wd, "graph.ffscript"),
            "-map", "[m]", "-c:a", "pcm_f32le", str(premix)]
     loud = rec.loudness
     final_pass2 = (f"loudnorm=I={loud.target_lufs}:TP={loud.true_peak_db}:LRA={loud.lra}:measured_I=<pass1>:"
@@ -450,8 +632,8 @@ def _mix(voice: Path, words_in: Any, rec: Recipe, cues_in: Any, out: Path, lib: 
         if ff.probe(s.unit).duration < 0.05:
             raise MonovidAudioError(f"failed to prepare a loopable bed from {s.path} (empty unit {s.unit})")
     ff.run(cmd)
-    delta = _voice_delta(voice, premix) if not segs and not stings else None
-    red = _bed_reduction(rec, pr.channels, voice, segs, total, wd, words, warnings)
+    delta = _voice_delta(voice, premix) if not segs and not stings and not rec.voice else None
+    red = _bed_reduction(rec, pr.channels, voice, segs, total, wd, words, warnings, ir)
     out.parent.mkdir(parents=True, exist_ok=True)
     holder: dict[str, Any] = {}
 

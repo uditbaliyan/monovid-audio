@@ -1,4 +1,4 @@
-"""Cue parsing and time resolution (sfx / bed only; everything else is ignored)."""
+"""Cue parsing and time resolution (sfx / bed / scare only; everything else is ignored)."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ from typing import Any
 
 from .errors import MonovidAudioError
 
-HANDLED = ("sfx", "bed")
+HANDLED = ("sfx", "bed", "scare")
 _ARGS = re.compile(r"^\s*([^\s@]+)\s*(?:@\s*([+-]?\d+(?:\.\d+)?|[+-]?\.\d+))?\s*$")
 
 
