@@ -104,5 +104,5 @@ def test_many_stingers_use_filter_script(lib: Library, tmp_path):
     cues = [Cue("sfx", "click", time=0.1 * i) for i in range(150)]
     rec = {"stingers": {"click": "stingers/click.wav"}, "duck": None}
     r = mix(v, None, rec, cues=cues, out=tmp_path / "o.wav", library=lib.root, work_dir=tmp_path / "wd")
-    assert "-filter_complex_script" in r.ffmpeg_cmd and (tmp_path / "wd" / "graph.ffscript").exists()
+    assert {"-filter_complex_script", "-/filter_complex"} & set(r.ffmpeg_cmd) and (tmp_path / "wd" / "graph.ffscript").exists()
     assert len(r.stingers) == 150 and abs(r.duration_s - 20) < 0.05

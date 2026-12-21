@@ -14,7 +14,7 @@ dependencies = ["PyYAML>=6.0"]
 [project.optional-dependencies]
 numpy = ["numpy>=1.24"]
 arrange = ["audio-arrange==0.1.0"]
-dev = ["pytest>=8", "ruff>=0.5", "numpy>=1.24"]
+dev = ["pytest>=8", "ruff>=0.5", "numpy>=1.24", "mypy>=1.10", "types-PyYAML"]
 
 [project.scripts]
 mvaudio = "monovid_audio.cli:main"

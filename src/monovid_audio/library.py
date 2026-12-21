@@ -78,6 +78,8 @@ class Library:
             known = {k: v for k, v in d.items() if k in Asset.__dataclass_fields__}
             known.setdefault("license", "")
             known.setdefault("source_url", "")
+            if not known.get("file") or not known.get("kind"):
+                raise MonovidAudioError(f"{self.index_path}: entry needs 'file' and 'kind': {d}")
             out.append(Asset(**known))
         return out
 
@@ -97,8 +99,8 @@ class Library:
         except ValueError:
             rel = None
         hit = next((e for e in entries if rel is not None and e.file == rel), None)
-        if hit:
-            return hit
+        if hit and (not hit.sha256 or hit.sha256 == sha256_file(path)):
+            return hit      # a file swapped in place must not inherit the old license
         digest = sha256_file(path)
         return next((e for e in entries if e.sha256 == digest), None)
 
@@ -147,7 +149,7 @@ class Library:
             dest = dest_dir / f"{src.stem}-{digest[:8]}{src.suffix}"
         shutil.copyfile(src, dest)
         entry = Asset(file=dest.relative_to(self.root).as_posix(), kind=kind, license=lic,
-                      source_url=source_url.strip(), author=author, loopable=loopable,
+                      source_url=(source_url or "").strip(), author=author, loopable=loopable,
                       lufs=round(loud.i, 2), duration_s=round(pr.duration, 3), sha256=digest)
         self._write([*entries, entry])
         return entry

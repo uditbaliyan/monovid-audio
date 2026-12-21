@@ -46,7 +46,7 @@ def load_words(words: str | Path | dict[str, Any] | None) -> dict[str, Any] | No
     if words is None:
         return None
     if isinstance(words, dict):
-        return words
+        return _check_words(words)
     p = Path(words)
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -56,6 +56,18 @@ def load_words(words: str | Path | dict[str, Any] | None) -> dict[str, Any] | No
         raise MonovidAudioError(f"words file is not valid JSON: {p}: {e}") from e
     if not isinstance(data, dict):
         raise MonovidAudioError(f"words file must be a JSON object: {p}")
+    return _check_words(data)
+
+
+def _check_words(data: dict[str, Any]) -> dict[str, Any]:
+    wl = data.get("words") or []
+    if not isinstance(wl, list):
+        raise MonovidAudioError("words: 'words' must be a list")
+    for i, w in enumerate(wl):
+        try:
+            float(w["start"]), float(w["end"])
+        except (KeyError, TypeError, ValueError) as e:
+            raise MonovidAudioError(f"words[{i}] needs numeric 'start' and 'end', got {w!r}") from e
     return data
 
 
@@ -64,7 +76,11 @@ def cues_from_words(words: dict[str, Any] | None) -> list[Cue]:
     for c in ((words or {}).get("meta") or {}).get("cues") or []:
         if isinstance(c, dict) and "kind" in c:
             idx = c.get("index")
-            out.append(Cue(str(c["kind"]), str(c.get("args", "")), word_index=int(idx) if idx is not None else None))
+            try:
+                word_index = int(idx) if idx is not None else None
+            except (TypeError, ValueError) as e:
+                raise MonovidAudioError(f"cue index must be an integer, got {idx!r}") from e
+            out.append(Cue(str(c["kind"]), str(c.get("args", "")), word_index=word_index))
     return out
 
 

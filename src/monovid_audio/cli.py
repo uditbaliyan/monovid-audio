@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
     try:
         return _run(args)
-    except MonovidAudioError as e:
+    except (MonovidAudioError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

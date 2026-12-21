@@ -81,7 +81,7 @@ class _Sting:
 def _lookup(lib: Library, path: Path, strict: bool, warnings: list[str], what: str) -> Asset | None:
     asset = lib.find(path)
     if asset is None:
-        msg = f"{what} {path} is not in the asset index (no license on record)"
+        msg = f"{what} {path} is not in the asset index, or changed since it was added (no license on record)"
         if strict:
             raise LicenseError(msg + "; register it with `mvaudio add` (cc0 | commercial-ok)")
         warnings.append(msg + "; attribution lists it as unlicensed")
@@ -254,15 +254,15 @@ def _graph(rec: Recipe, channels: int, segs: list[_Seg], stings: list[_Sting], t
             L.append("[v]anullsink")
             return ";".join(L)
     base = 1 + len(segs)
-    for n, s in enumerate(stings):
-        ms = round(s.placed * 1000)
-        fx = [STEREO, f"volume={rec.stinger_gain_db + s.gain_db:g}dB"]
-        if s.fade_in > 0:
-            fx.append(f"afade=t=in:st=0:d={s.fade_in:.4f}:curve=qsin")
-        if s.fade_out > 0:
-            fx.append(f"afade=t=out:st={max(s.dur - s.fade_out, 0):.4f}:d={min(s.fade_out, s.dur):.4f}:curve=qsin")
-        if s.pan:
-            ang = (s.pan + 1) * math.pi / 4          # equal-power pan law
+    for n, st in enumerate(stings):
+        ms = round(st.placed * 1000)
+        fx = [STEREO, f"volume={rec.stinger_gain_db + st.gain_db:g}dB"]
+        if st.fade_in > 0:
+            fx.append(f"afade=t=in:st=0:d={st.fade_in:.4f}:curve=qsin")
+        if st.fade_out > 0:
+            fx.append(f"afade=t=out:st={max(st.dur - st.fade_out, 0):.4f}:d={min(st.fade_out, st.dur):.4f}:curve=qsin")
+        if st.pan:
+            ang = (st.pan + 1) * math.pi / 4          # equal-power pan law
             fx.append(f"pan=stereo|c0={math.cos(ang):.4f}*c0|c1={math.sin(ang):.4f}*c1")
         L.append(f"[{base + n}:a]{','.join(fx)},adelay={ms}|{ms}[st{n}]")
         labels.append(f"[st{n}]")
@@ -293,8 +293,8 @@ def _inputs(voice: Path, segs: list[_Seg], stings: list[_Sting], ir: Path | None
     a = ["-i", str(voice)]
     for s in segs:
         a += ["-stream_loop", "-1", "-i", str(s.unit)]
-    for s in stings:
-        a += ["-i", str(s.path)]
+    for st in stings:
+        a += ["-i", str(st.path)]
     if ir is not None:
         a += ["-i", str(ir)]
     if room is not None:
@@ -310,7 +310,9 @@ def _filter_args(graph: str, wd: Path, name: str) -> list[str]:
     script = wd / name
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(graph, encoding="utf-8")
-    return ["-filter_complex_script", str(script)]
+    v = ff.version()
+    flag = "-filter_complex_script" if v is not None and v < (7,) else "-/filter_complex"
+    return [flag, str(script)]
 
 
 def _scatter_events(rule: Any, k: int, speech: list[tuple[float, float]], total: float) -> list[tuple[float, str, float, float]]:
@@ -342,13 +344,17 @@ def _codec(out: Path) -> list[str]:
     return []
 
 
+def _muxer(out: Path) -> list[str]:
+    return [] if out.suffix else ["-f", "wav"]      # ffmpeg infers it from the suffix otherwise
+
+
 def _lim(db: float) -> str:
     return f"alimiter=limit={min(1.0, max(0.0625, 10 ** (db / 20))):.5f}:level=disabled"
 
 
 def _render(premix: Path, af: str, dest: Path, out: Path) -> None:
     ff.run([*ff.base_cmd(), "-i", str(premix), "-af", af, "-ar", str(SR), "-ac", "2", *_codec(out),
-            "-f", "wav" if out.suffix.lower() in (".wav", ".wave", "") else out.suffix.lstrip("."), str(dest)])
+            *_muxer(out), str(dest)])
 
 
 def _normalize(premix: Path, dest: Path, out: Path, rec: Recipe, warnings: list[str]) -> tuple[ff.Loudness, str]:
@@ -463,6 +469,7 @@ def mix(voice: str | Path, words: str | Path | dict[str, Any] | None = None,
     voice, out = Path(voice), Path(out)
     if not voice.is_file():
         raise MissingAssetError(str(voice), "voice", [voice])
+    _guard_output(out, [voice, *([Path(words)] if isinstance(words, (str, Path)) else [])])
     rec = load_recipe(recipe)
     lib = Library(library)
     warnings: list[str] = []
@@ -563,6 +570,7 @@ def _mix(voice: Path, words_in: Any, rec: Recipe, cues_in: Any, out: Path, lib: 
         layer_raw.append((lp, la))
         used.append(("layer", lp, la))
 
+    _guard_output(out, [p for _, p, _ in used])
     attribution = _attribution(used)
     plan_info = dict(stingers=[{"name": s.name, "requested_s": round(s.requested, 4), "placed_s": round(s.placed, 4),
                                 "file": str(s.path)} for s in stings],
@@ -574,7 +582,7 @@ def _mix(voice: Path, words_in: Any, rec: Recipe, cues_in: Any, out: Path, lib: 
         if not dry_run:
             out.parent.mkdir(parents=True, exist_ok=True)
             _atomic(out, lambda t: ff.run([*ff.base_cmd(), "-f", "lavfi", "-i", f"anullsrc=r={SR}:cl=stereo", "-t", "0",
-                                           *_codec(out), "-f", "wav", str(t)]))
+                                           *_codec(out), *_muxer(out), str(t)]))
         return MixReport(out, 0.0, 0.0, -70.0, -70.0, 0.0, None, plan_info["stingers"], plan_info["beds"], warnings,
                          attribution, premix_cmd, norm_mode="empty", commands=[premix_cmd], dry_run=dry_run)
 
@@ -651,6 +659,12 @@ def _mix(voice: Path, words_in: Any, rec: Recipe, cues_in: Any, out: Path, lib: 
     return MixReport(out, dur, vdur, fin.i, fin.tp, fin.lra, red, plan_info["stingers"], plan_info["beds"], warnings,
                      attribution, cmd, voice_delta_db=delta, norm_mode=holder["mode"], graph=graph,
                      commands=[*prep, cmd], premix=keep, attribution_file=att_file)
+
+
+def _guard_output(out: Path, inputs: list[Path]) -> None:
+    for p in inputs:
+        if out.exists() and p.exists() and out.samefile(p):
+            raise MonovidAudioError(f"--out {out} would overwrite the input {p}; choose another path")
 
 
 def _atomic(out: Path, writer: Any) -> None:

@@ -51,7 +51,7 @@ def version() -> tuple[int, ...] | None:
 @functools.lru_cache(maxsize=1)
 def filters() -> frozenset[str]:
     out = run([binary("ffmpeg"), "-hide_banner", "-filters"]).stdout
-    return frozenset(m.group(1) for m in re.finditer(r"^\s*[A-Z.]{3}\s+(\S+)\s", out, re.M))
+    return frozenset(m.group(1) for m in re.finditer(r"^\s*[A-Z.|]{2,3}\s+(\S+)\s+\S*->", out, re.M))
 
 
 @functools.lru_cache(maxsize=1)
@@ -88,7 +88,7 @@ def probe(path: Path) -> Probe:
         raise FFmpegError(f"{path} has no audio stream")
     dur_s = (data.get("format") or {}).get("duration")
     try:
-        dur = float(dur_s)
+        dur = float(dur_s or "")
     except (TypeError, ValueError):
         dur = _decode_duration(path)
     return Probe(max(dur, 0.0), int(streams[0].get("sample_rate", 48000)), int(streams[0].get("channels", 2)))

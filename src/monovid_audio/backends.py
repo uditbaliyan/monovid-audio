@@ -10,7 +10,7 @@ def mix_with_backend(name: str, **kw: Any) -> Any:
     if name != "arrange":
         raise BackendError(f"unknown backend {name!r}; choose 'ffmpeg' or 'arrange'")
     try:
-        import audio_arrange  # noqa: F401
+        import audio_arrange  # type: ignore[import-not-found]  # noqa: F401
     except ImportError as e:
         raise BackendError("backend 'arrange' needs the optional package: pip install 'monovid-audio[arrange]'") from e
     raise BackendError("backend 'arrange' is a placeholder adapter: the audio-arrange API has not been verified, "

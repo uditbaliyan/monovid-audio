@@ -48,7 +48,7 @@ def make_noise(path: Path, dur: float, color: str = "white", amp: float = 0.3, s
 
 
 def make_click(path: Path) -> Path:
-    gen(["-f", "lavfi", "-i", "aevalsrc='0.8*sin(2*PI*1000*t)*lt(t,0.01)':d=0.3:s=48000", "-ac", "2", str(path)])
+    gen(["-f", "lavfi", "-i", "aevalsrc='0.8*sin(2*PI*997*t)*lt(t,0.01)':d=0.3:s=48000", "-ac", "2", str(path)])
     return path
 
 

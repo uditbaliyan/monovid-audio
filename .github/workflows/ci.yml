@@ -13,4 +13,5 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: pip install -e ".[dev]"
       - run: ruff check .
+      - run: mypy src
       - run: pytest -q
