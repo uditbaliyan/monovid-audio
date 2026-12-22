@@ -8,6 +8,8 @@ import math
 import os
 import random
 import tempfile
+import uuid
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from . import analysis, ff
 from .cues import Cue, ResolvedCue, cues_from_words, load_words, resolve_cues
 from .errors import LicenseError, MissingAssetError, MonovidAudioError
 from .library import Asset, Library, check_license
+from .locking import file_lock
 from .recipe import Recipe, Voice, load_recipe
 
 log = logging.getLogger(__name__)
@@ -485,7 +488,10 @@ def mix(voice: str | Path, words: str | Path | dict[str, Any] | None = None,
     try:
         if not dry_run:
             wd.mkdir(parents=True, exist_ok=True)
-        report = _mix(voice, words, rec, cues, out, lib, dry_run, wd, warnings, strict_license)
+        # scratch files have fixed names, so two runs sharing a work_dir must take turns
+        lock = file_lock(wd / ".mvaudio.lock") if work_dir is not None and not dry_run else nullcontext()
+        with lock:
+            report = _mix(voice, words, rec, cues, out, lib, dry_run, wd, warnings, strict_license)
         if wd_ctx:
             report.premix = None                      # temp dir is removed below
         return report
@@ -651,7 +657,7 @@ def _mix(voice: Path, words_in: Any, rec: Recipe, cues_in: Any, out: Path, lib: 
     _atomic(out, make)
     fin: ff.Loudness = holder["fin"]
     att_file = out.with_name(f"{out.stem}.attribution.txt")
-    att_file.write_text(attribution_text(attribution), encoding="utf-8")
+    _atomic(att_file, lambda t: t.write_text(attribution_text(attribution), encoding="utf-8"))
     dur = ff.probe(out).duration
     if abs(dur - total) > 0.05 and not stings:
         warnings.append(f"output duration {dur:.3f}s differs from expected {total:.3f}s")
@@ -669,7 +675,7 @@ def _guard_output(out: Path, inputs: list[Path]) -> None:
 
 def _atomic(out: Path, writer: Any) -> None:
     """Write to a sibling temp file and rename; remove the temp on any failure."""
-    tmp = out.with_name(f".{out.stem}.{os.getpid()}.part{out.suffix}")
+    tmp = out.with_name(f".{out.stem}.{uuid.uuid4().hex}.part{out.suffix}")
     try:
         writer(tmp)
         os.replace(tmp, out)
