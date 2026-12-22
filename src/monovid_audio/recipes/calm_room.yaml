@@ -8,3 +8,4 @@ fade_out_s: 3.0
 stingers: {hit: stingers/low_hit.wav}
 stinger_gain_db: -10
 loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}
+scare: {riser: null}    # demo assets ship no riser
