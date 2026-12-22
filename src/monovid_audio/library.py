@@ -13,6 +13,7 @@ import yaml
 
 from . import ff
 from .errors import LicenseError, MissingAssetError, MonovidAudioError
+from .locking import file_lock
 from .recipe import home
 
 log = logging.getLogger(__name__)
@@ -135,9 +136,19 @@ class Library:
         if not src.is_file():
             raise MissingAssetError(str(src), "add", [src])
         digest = sha256_file(src)
+        # the whole read-check-copy-write must be exclusive, or concurrent adds drop each other's entries
+        with file_lock(self.root / ".index.lock"):
+            return self._add_locked(src, digest, kind, lic, (source_url or "").strip(), author, loopable)
+
+    def _add_locked(self, src: Path, digest: str, kind: str, lic: str, source_url: str, author: str,
+                    loopable: bool) -> Asset:
         entries = self.assets()
         for e in entries:
             if e.sha256 == digest:
+                stored = self.root / e.file
+                if not stored.is_file():                  # deleted from disk: put it back
+                    stored.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, stored)
                 log.info("already indexed: %s", e.file)
                 return e
         pr = ff.probe(src)
@@ -149,7 +160,7 @@ class Library:
             dest = dest_dir / f"{src.stem}-{digest[:8]}{src.suffix}"
         shutil.copyfile(src, dest)
         entry = Asset(file=dest.relative_to(self.root).as_posix(), kind=kind, license=lic,
-                      source_url=(source_url or "").strip(), author=author, loopable=loopable,
+                      source_url=source_url, author=author, loopable=loopable,
                       lufs=round(loud.i, 2), duration_s=round(pr.duration, 3), sha256=digest)
         self._write([*entries, entry])
         return entry
