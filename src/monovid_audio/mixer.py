@@ -519,6 +519,8 @@ def _mix(voice: Path, words_in: Any, rec: Recipe, cues_in: Any, out: Path, lib: 
         used.append(("bed", path, asset))
     if segs:
         _layout(segs, total, rec.bed_crossfade_s)
+        if rec.duck is None:
+            warnings.append(f"recipe {rec.name!r} has a bed but no `duck` settings; the bed is NOT ducked under the voice")
 
     # stingers (plain sfx cues, plus the riser / hit / layers each scare cue expands into)
     stings: list[_Sting] = []
