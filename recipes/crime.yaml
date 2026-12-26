@@ -1,0 +1,12 @@
+name: crime
+bed: beds/city_night.wav
+beds: {rain: beds/rain_loop.wav}
+bed_gain_db: -16
+duck: {threshold: 0.02, ratio: 8, attack_ms: 30, release_ms: 700}
+loop_crossfade_s: 2.0
+fade_in_s: 2
+fade_out_s: 3
+tail_s: 2.0
+stingers: {siren: stingers/siren.wav, typewriter: stingers/typewriter.wav, st_footsteps: stingers/st_footsteps.wav, low_hit: stingers/low_hit.wav, door_knock: stingers/door_knock.wav, glass_break: stingers/glass_break.wav, gunshot: stingers/gunshot.wav}
+stinger_gain_db: -8
+loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}

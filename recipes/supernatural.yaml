@@ -1,0 +1,12 @@
+name: supernatural
+bed: beds/ether_pad.wav
+beds: {wind: beds/wind.wav}
+bed_gain_db: -15
+duck: {threshold: 0.02, ratio: 8, attack_ms: 30, release_ms: 700}
+loop_crossfade_s: 2.0
+fade_in_s: 3
+fade_out_s: 5
+tail_s: 2.0
+stingers: {st_whisper: stingers/st_whisper.wav, reverse_swell: stingers/reverse_swell.wav, st_bell: stingers/st_bell.wav, chime: stingers/chime.wav, wolf_howl: stingers/wolf_howl.wav, owl_hoot: stingers/owl_hoot.wav, thunder: stingers/thunder.wav}
+stinger_gain_db: -8
+loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}

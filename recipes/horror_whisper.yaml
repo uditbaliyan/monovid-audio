@@ -1,0 +1,11 @@
+name: horror_whisper
+bed: beds/bed_dread_quiet.wav
+beds: {heart: beds/beds_heartbeat.wav}
+bed_gain_db: -12
+duck: {threshold: 0.02, ratio: 6, attack_ms: 30, release_ms: 700}
+fade_in_s: 2.0
+fade_out_s: 4.0
+tail_s: 2.0
+stingers: {st_whisper: stingers/st_whisper.wav, st_creak: stingers/st_creak.wav, door_creak: stingers/door_creak.wav, reverse_swell: stingers/reverse_swell.wav}
+stinger_gain_db: -9
+loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}

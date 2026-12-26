@@ -1,0 +1,12 @@
+name: mystery
+bed: beds/clock_room.wav
+beds: {wind: beds/wind.wav}
+bed_gain_db: -16
+duck: {threshold: 0.02, ratio: 8, attack_ms: 30, release_ms: 700}
+loop_crossfade_s: 2.0
+fade_in_s: 2
+fade_out_s: 4
+tail_s: 2.0
+stingers: {piano_note: stingers/piano_note.wav, st_footsteps: stingers/st_footsteps.wav, door_creak: stingers/door_creak.wav, st_bell: stingers/st_bell.wav, door_knock: stingers/door_knock.wav, thunder: stingers/thunder.wav}
+stinger_gain_db: -9
+loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}

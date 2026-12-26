@@ -1,0 +1,11 @@
+name: horror_storm
+bed: beds/beds_rain_roof.wav
+beds: {wind: beds/wind.wav, dread: beds/bed_dread_quiet.wav}
+bed_gain_db: -13
+duck: {threshold: 0.02, ratio: 6, attack_ms: 30, release_ms: 700}
+fade_in_s: 2.0
+fade_out_s: 4.0
+tail_s: 2.0
+stingers: {thunder: stingers/thunder.wav, door_knock: stingers/door_knock.wav, scream: stingers/scream.wav, wolf_howl: stingers/wolf_howl.wav, st_jump_hit: stingers/st_jump_hit.wav}
+stinger_gain_db: -7
+loudness: {target_lufs: -16, true_peak_db: -1.5, lra: 11}
